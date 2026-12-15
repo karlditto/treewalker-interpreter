@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <complex.h>
 #include <ctype.h>
 #include <math.h>
@@ -9,10 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 // bumper allocator
-#define REIGON_INIT_SIZE 1024 * 1024
+#define REIGON_INIT_SIZE 1024 * 1024 * 32
 typedef struct {
   char *data;
   size_t size;
@@ -37,6 +39,15 @@ void *region_alloc(size_t size, Region *region) {
   size_t pad = (unsigned long)ptr % 8 == 0 ? 0 : 8 - (unsigned long)ptr % 8;
   region->used += size + pad;
   return ptr + pad;
+};
+void *region_realloc(void *orig, size_t orig_size, size_t size,
+                     Region *region) {
+  void *res = region_alloc(size, region);
+  if (orig == NULL) {
+    return res;
+  }
+  memcpy(res, orig, orig_size);
+  return res;
 };
 void region_free(Region *region) {
   free(region->data);
@@ -85,6 +96,13 @@ typedef enum {
   TOKEN_OPERATOR,
   TOKEN_IDENTIFIER,
   TOKEN_PAREN,
+
+  // keyword
+  TOKEN_PRINT,
+  TOKEN_LOCAL,
+
+  TOKEN_LCURLY,
+  TOKEN_RCURLY,
   TOKEN_CNT,
 } Token_Type;
 struct Token {
@@ -96,7 +114,7 @@ struct Token {
 };
 int isoperator(char c) {
   if (c == '+' || c == '-' || c == '*' || c == '/' || c == '=' || c == '>' ||
-      c == '<' || c == '!' || c == ',' || c == '?' || c == ':')
+      c == '<' || c == '!' || c == ',' || c == '?' || c == ':' || c == ';')
     return 1;
   return 0;
 }
@@ -119,6 +137,18 @@ const char *TOKEN_tocstr(Token_Type toktyp) {
     break;
   case TOKEN_PAREN:
     return "TOKEN_PAREN";
+    break;
+  case TOKEN_PRINT:
+    return "TOKEN_PRINT";
+    break;
+  case TOKEN_LOCAL:
+    return "TOKEN_LOCAL";
+    break;
+  case TOKEN_LCURLY:
+    return "TOKEN_LCURLY";
+    break;
+  case TOKEN_RCURLY:
+    return "TOKEN_RCURLY";
     break;
   }
   return "TOKEN_UNKNOWN";
@@ -194,6 +224,31 @@ Token *tokenize(char *str, Region *region) {
       continue;
     }
 
+    // match {
+    if (*current == '{') {
+      current++; // skip one character
+      Token *tok = region_alloc(sizeof(Token), region);
+      tok->str = (String){.cstr = str, .len = (unsigned long)(current - str)};
+      // printf("%.*s\n", current - str, str);
+      tok->toktyp = TOKEN_LCURLY;
+      cur_tok->next = tok;
+      cur_tok = cur_tok->next;
+      str += current - str;
+      continue;
+    }
+    // match }
+    if (*current == '}') {
+      current++; // skip one character
+      Token *tok = region_alloc(sizeof(Token), region);
+      tok->str = (String){.cstr = str, .len = (unsigned long)(current - str)};
+      // printf("%.*s\n", current - str, str);
+      tok->toktyp = TOKEN_RCURLY;
+      cur_tok->next = tok;
+      cur_tok = cur_tok->next;
+      str += current - str;
+      continue;
+    }
+
     // match operator
     if (isoperator(*current)) {
       current++; // skip one character
@@ -235,6 +290,10 @@ Token *tokenize(char *str, Region *region) {
       Token *tok = region_alloc(sizeof(Token), region);
       tok->str = (String){.cstr = str, .len = (unsigned long)(current - str)};
       tok->toktyp = TOKEN_IDENTIFIER;
+      if (String_cmp(tok->str, (String){.cstr = "print", .len = 5}) == 0)
+        tok->toktyp = TOKEN_PRINT;
+      if (String_cmp(tok->str, (String){.cstr = "local", .len = 5}) == 0)
+        tok->toktyp = TOKEN_LOCAL;
       cur_tok->next = tok;
       cur_tok = cur_tok->next;
       str += current - str;
@@ -269,6 +328,7 @@ typedef enum {
   NODE_MUL,
   NODE_ASSIGN,
   NODE_COMMA,
+
   NODE_EQ,
   NODE_GT,
   NODE_LT,
@@ -286,6 +346,9 @@ typedef enum {
   // parentheses
   NODE_LPAREN,
   NODE_RPAREN,
+
+  // semicolon
+  NODE_SEMICOLON,
   NODE_CNT,
 } Node_Type;
 struct Node {
@@ -346,6 +409,8 @@ Node *Node_token(Token *token, Region *region) {
       node->ndtyp = NODE_QM;
     if (String_equal(token->str, (String){.cstr = ":", .len = 1}))
       node->ndtyp = NODE_COLON;
+    if (String_equal(token->str, (String){.cstr = ";", .len = 1}))
+      node->ndtyp = NODE_SEMICOLON;
     break;
   case TOKEN_PAREN:
     if (strncmp(token->str.cstr, "(", token->str.len) == 0)
@@ -412,6 +477,16 @@ const char *Node_tocstr(Node *node) {
   case NODE_LEQ:
     return "NODE_LEQ";
     break;
+  case NODE_QM:
+    return "NODE_QM";
+    break;
+  case NODE_COLON:
+    return "NODE_COLON";
+    break;
+
+  case NODE_RPAREN:
+  case NODE_LPAREN:
+    break;
   }
   return NULL;
 }
@@ -444,7 +519,11 @@ Bind Node_bindpw(Node *node) {
   case NODE_NEQ:
     return (Bind){.lhs = 9, .rhs = 10};
   case NODE_QM:
-    return (Bind){.lhs = 4, .rhs = 3};
+    return (Bind){
+        .lhs = 4,
+        .rhs =
+            3}; // ternery is also right associative. put bunch of same operator
+                // together, and check which associative would not be invalid
   case NODE_COLON:
     return (Bind){.lhs = 4, .rhs = 3};
   }
@@ -507,7 +586,8 @@ Node *pratt_parsing(Token **tokroot, Region *region, int min_bp) {
       *tokroot = (*tokroot)->next;
     }
     if ((*tokroot)->toktyp == TOKEN_FLOAT || (*tokroot)->toktyp == TOKEN_INT ||
-        (*tokroot)->toktyp == TOKEN_STR) {
+        (*tokroot)->toktyp == TOKEN_STR ||
+        (*tokroot)->toktyp == TOKEN_IDENTIFIER) {
       tmp->rhs = Node_token(*tokroot, region);
       *tokroot = (*tokroot)->next;
     } else if ((*tokroot)->toktyp == TOKEN_PAREN &&
@@ -516,6 +596,10 @@ Node *pratt_parsing(Token **tokroot, Region *region, int min_bp) {
       tmp->rhs = pratt_parsing(tokroot, region, 0);
       if (tmp->rhs == NULL) {
         printf("[PARSING ERROR]: expr expected in parenthese, get NULL\n");
+        return NULL;
+      }
+      if (*tokroot == NULL) {
+        printf("[PARSING ERROR]: ) expected, get NULL\n");
         return NULL;
       }
       Node *rparen = Node_token(*tokroot, region);
@@ -535,6 +619,9 @@ Node *pratt_parsing(Token **tokroot, Region *region, int min_bp) {
   while (*tokroot != NULL) {
     //
     Node *operator = Node_token(*tokroot, region);
+    if (operator->ndtyp == NODE_SEMICOLON) {
+      break;
+    }
     if (operator->ndtyp == NODE_RPAREN) {
       break;
     }
@@ -575,7 +662,7 @@ unsigned long hash(String str) {
   }
   return hash;
 }
-#define HASH_MAP_BUCKET_SIZE 1024
+#define HASH_MAP_BUCKET_SIZE 1024 * 8
 typedef enum {
   VAR_TYPE_INT,
   VAR_TYPE_FLOAT,
@@ -641,8 +728,28 @@ Node *Hashmap_find(Hashmap *hm, Region *region, String var) {
   printf("[HASHMAP ERROR]: var not found\n");
   return node;
 }
+typedef struct {
+  Hashmap *data;
+  size_t used;
+  size_t size;
+} hm_stack;
+#define hm_stack_push(xs, x, xregion)                                          \
+  do {                                                                         \
+    if ((xs).used >= (xs).size) {                                              \
+      if ((xs).size == 0)                                                      \
+        (xs).size = 2;                                                         \
+      else                                                                     \
+        (xs).size *= 2;                                                        \
+      (xs).data = region_realloc((xs).data, (xs).used * sizeof(*((xs).data)),  \
+                                 sizeof(*((xs).data)) * (xs).size, (xregion)); \
+    }                                                                          \
+    (xs).data[(xs).used++] = (x);                                              \
+  } while (0)
+#define hm_stack_pop(xs) (assert((xs).used > 0), &((xs).data[--((xs).used)]))
+#define hm_stack_last(xs) (assert((xs).used > 0), &((xs).data[(xs).used - 1]))
+#define hm_stack_first(xs) (assert((xs).used >= 0), &((xs).data[0]))
 
-Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
+Node *Node_eval(Node *root, Region *region, hm_stack *var_stack) {
   if (root == NULL) {
     Node *node = region_alloc(sizeof(Region), region);
     node->token = region_alloc(sizeof(Token), region);
@@ -657,9 +764,9 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
       node->ndtyp = NODE_NIL;
       return node;
     }
-    Node *cond = Node_eval(root->lhs, region, hm);
-    return cond->token->ival ? Node_eval(root->rhs->lhs, region, hm)
-                             : Node_eval(root->rhs->rhs, region, hm);
+    Node *cond = Node_eval(root->lhs, region, var_stack);
+    return cond->token->ival ? Node_eval(root->rhs->lhs, region, var_stack)
+                             : Node_eval(root->rhs->rhs, region, var_stack);
   } break;
 
     //
@@ -669,7 +776,11 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
     if (root->lhs == NULL) {
-      Node *val_node = Node_eval(root->rhs, region, hm);
+      Node *val_node = Node_eval(root->rhs, region, var_stack);
+      if (val_node->ndtyp == NODE_NIL) {
+        node->ndtyp = NODE_NIL;
+        return node;
+      }
       if (val_node == NULL) {
         node->ndtyp = NODE_NIL;
         return node;
@@ -693,8 +804,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           !String_equal(lhs_node->token->str, rhs_node->token->str);
@@ -716,8 +831,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           String_cmp(lhs_node->token->str, rhs_node->token->str) <= 0;
@@ -739,8 +858,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           String_cmp(lhs_node->token->str, rhs_node->token->str) < 0;
@@ -762,8 +885,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           String_cmp(lhs_node->token->str, rhs_node->token->str) >= 0;
@@ -785,8 +912,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           String_cmp(lhs_node->token->str, rhs_node->token->str) > 0;
@@ -808,8 +939,12 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_INT;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       node->token->ival =
           String_equal(lhs_node->token->str, rhs_node->token->str);
@@ -840,8 +975,8 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_FLOAT;
     if (root->lhs == NULL) {
-      Node *val_node = Node_eval(root->rhs, region, hm);
-      if (val_node == NULL) {
+      Node *val_node = Node_eval(root->rhs, region, var_stack);
+      if (val_node == NULL || val_node->ndtyp == NODE_STR) {
         node->ndtyp = NODE_NIL;
         return node;
       }
@@ -855,15 +990,19 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
       }
       return node;
     }
-    double lhs = Node_eval(root->lhs, region, hm) == NULL
+    double lhs = Node_eval(root->lhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->lhs, region, hm)->token->fval;
-    double rhs = Node_eval(root->rhs, region, hm) == NULL
+                     : Node_eval(root->lhs, region, var_stack)->token->fval;
+    double rhs = Node_eval(root->rhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->rhs, region, hm)->token->fval;
+                     : Node_eval(root->rhs, region, var_stack)->token->fval;
     node->token->fval = lhs + rhs;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR && rhs_node->ndtyp == NODE_STR) {
       Node *node = region_alloc(sizeof(Node), region);
       node->token = region_alloc(sizeof(Token), region);
@@ -887,15 +1026,19 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_FLOAT;
-    double lhs = Node_eval(root->lhs, region, hm) == NULL
+    double lhs = Node_eval(root->lhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->lhs, region, hm)->token->fval;
-    double rhs = Node_eval(root->rhs, region, hm) == NULL
+                     : Node_eval(root->lhs, region, var_stack)->token->fval;
+    double rhs = Node_eval(root->rhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->rhs, region, hm)->token->fval;
+                     : Node_eval(root->rhs, region, var_stack)->token->fval;
     node->token->fval = lhs * rhs;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR || rhs_node->ndtyp == NODE_STR) {
       printf("[EVALUATION ERROR]: string does not support this "
              "operator\n");
@@ -916,15 +1059,19 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     Node *node = region_alloc(sizeof(Node), region);
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_FLOAT;
-    double lhs = Node_eval(root->lhs, region, hm) == NULL
+    double lhs = Node_eval(root->lhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->lhs, region, hm)->token->fval;
-    double rhs = Node_eval(root->rhs, region, hm) == NULL
+                     : Node_eval(root->lhs, region, var_stack)->token->fval;
+    double rhs = Node_eval(root->rhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->rhs, region, hm)->token->fval;
+                     : Node_eval(root->rhs, region, var_stack)->token->fval;
     node->token->fval = lhs / rhs;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR || rhs_node->ndtyp == NODE_STR) {
       printf("[EVALUATION ERROR]: string does not support this "
              "operator\n");
@@ -950,7 +1097,11 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     node->token = region_alloc(sizeof(Token), region);
     node->ndtyp = NODE_FLOAT;
     if (root->lhs == NULL) {
-      Node *val_node = Node_eval(root->rhs, region, hm);
+      Node *val_node = Node_eval(root->rhs, region, var_stack);
+      if (val_node == NULL || val_node->ndtyp == NODE_STR) {
+        node->ndtyp = NODE_NIL;
+        return node;
+      }
       node->token->fval = -val_node->token->fval;
       if (val_node->ndtyp == NODE_INT) {
         node->ndtyp = NODE_INT;
@@ -960,15 +1111,19 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
       }
       return node;
     }
-    double lhs = Node_eval(root->lhs, region, hm) == NULL
+    double lhs = Node_eval(root->lhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->lhs, region, hm)->token->fval;
-    double rhs = Node_eval(root->rhs, region, hm) == NULL
+                     : Node_eval(root->lhs, region, var_stack)->token->fval;
+    double rhs = Node_eval(root->rhs, region, var_stack) == NULL
                      ? NAN
-                     : Node_eval(root->rhs, region, hm)->token->fval;
+                     : Node_eval(root->rhs, region, var_stack)->token->fval;
     node->token->fval = lhs - rhs;
-    Node *lhs_node = Node_eval(root->lhs, region, hm);
-    Node *rhs_node = Node_eval(root->rhs, region, hm);
+    Node *lhs_node = Node_eval(root->lhs, region, var_stack);
+    Node *rhs_node = Node_eval(root->rhs, region, var_stack);
+    if (lhs_node->ndtyp == NODE_NIL || rhs_node->ndtyp == NODE_NIL) {
+      node->ndtyp = NODE_NIL;
+      return node;
+    }
     if (lhs_node->ndtyp == NODE_STR || rhs_node->ndtyp == NODE_STR) {
       printf("[EVALUATION ERROR]: string does not support this "
              "operator\n");
@@ -992,8 +1147,8 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
       node->ndtyp = NODE_NIL;
       return node;
     }
-    Node *rval = Node_eval(root->rhs, region, hm);
-    Hashmap_append(hm, root->lhs->token->str,
+    Node *rval = Node_eval(root->rhs, region, var_stack);
+    Hashmap_append(hm_stack_first(*var_stack), root->lhs->token->str,
                    rval == NULL ? (Node){.ndtyp = NODE_NIL} : *rval);
     return rval;
   } break;
@@ -1001,13 +1156,21 @@ Node *Node_eval(Node *root, Region *region, Hashmap *hm) {
     //
     //
   case NODE_IDENTIFIER: {
-    return Hashmap_find(hm, region, root->token->str);
+    for (int i = var_stack->used - 1; i >= 0; i--) {
+      Node *tmp_node =
+          Hashmap_find(&var_stack->data[i], region, root->token->str);
+      if (tmp_node->ndtyp != NODE_NIL) {
+        return tmp_node;
+      }
+    }
+    return Hashmap_find(var_stack->data, region, root->token->str);
   } break;
 
     //
     //
   case NODE_COMMA: {
-    return Node_eval(root->lhs, region, hm), Node_eval(root->rhs, region, hm);
+    return Node_eval(root->lhs, region, var_stack),
+           Node_eval(root->rhs, region, var_stack);
   } break;
 
     //
@@ -1038,14 +1201,187 @@ void Node_eval_print(Node *node) {
     break;
   case NODE_NIL:
     printf("(nil)\n");
+    break;
+  default:
+    break;
+  }
+}
+
+typedef enum {
+  STMT_NIL,
+  STMT_EXPR,
+  STMT_PRINT,
+  STMT_LOCAL,
+  STMT_BLOCK,
+  STMT_TYPE_CNT,
+} Stmt_Type;
+
+typedef struct Stmt Stmt;
+typedef struct Stmts Stmts;
+struct Stmts {
+  Stmt *data;
+  size_t size;
+  size_t used;
+};
+struct Stmt {
+  Stmt_Type stmt_type;
+  Node *expr;
+  Stmts *stmts; // for blocks
+};
+#define push(xs, x, xregion)                                                   \
+  do {                                                                         \
+    if ((xs).used >= (xs).size) {                                              \
+      if ((xs).size == 0)                                                      \
+        (xs).size = 2;                                                         \
+      else                                                                     \
+        (xs).size *= 2;                                                        \
+      (xs).data = region_realloc((xs).data, (xs).used * sizeof(*((xs).data)),  \
+                                 sizeof(*((xs).data)) * (xs).size, xregion);   \
+    }                                                                          \
+    (xs).data[(xs).used++] = (x);                                              \
+  } while (0)
+
+Stmt Stmt_expr(Token **tokroot, Region *region) {
+  Node *expr = pratt_parsing(tokroot, region, 0);
+  if (expr == NULL)
+    return (Stmt){0};
+  return (Stmt){.expr = expr, .stmt_type = STMT_EXPR};
+}
+
+Stmt Stmt_local(Token **tokroot, Region *region) {
+  Node *expr = pratt_parsing(tokroot, region, 0);
+  if (expr == NULL)
+    return (Stmt){0};
+  return (Stmt){.expr = expr, .stmt_type = STMT_LOCAL};
+}
+
+Stmt Stmt_print(Token **tokroot, Region *region) {
+  Node *expr = pratt_parsing(tokroot, region, 0);
+  if (expr == NULL)
+    return (Stmt){0};
+  return (Stmt){.expr = expr, .stmt_type = STMT_PRINT};
+}
+
+Stmt Stmt_block(Token **tokroot, Region *region) {
+  *tokroot = (*tokroot)->next; // skip {
+  Stmt *stmt = region_alloc(sizeof(Stmt), region);
+  stmt->stmts = region_alloc(sizeof(Stmts), region);
+  stmt->stmt_type = STMT_BLOCK;
+  while (*tokroot != NULL && (*tokroot)->toktyp != TOKEN_RCURLY) {
+    if ((*tokroot)->toktyp == TOKEN_PRINT) {
+      *tokroot = (*tokroot)->next;
+      push(*(stmt->stmts), Stmt_print(tokroot, region), region);
+    } else if ((*tokroot)->toktyp == TOKEN_LOCAL) {
+      *tokroot = (*tokroot)->next;
+      push(*(stmt->stmts), Stmt_local(tokroot, region), region);
+    } else if ((*tokroot)->toktyp == TOKEN_LCURLY) {
+      push(*(stmt->stmts), Stmt_block(tokroot, region), region);
+      if (*tokroot == NULL) {
+        printf("[BLOCK STATEMENT PARSING ERROR]: } expected, get NULL\n");
+        return (Stmt){0};
+      }
+      if ((*tokroot)->toktyp == TOKEN_RCURLY) {
+        *tokroot = (*tokroot)->next; // skip }
+      }
+    } else if (strncmp((*tokroot)->str.cstr, ";", 1) == 0) {
+      *tokroot = (*tokroot)->next;
+    } else {
+      push(*stmt->stmts, Stmt_expr(tokroot, region), region);
+    }
+  }
+  return *stmt;
+}
+
+Stmts Stmt_parse(Token **tokroot, Region *region) {
+  Stmts prog = {0};
+  while (*tokroot != NULL) {
+    if ((*tokroot)->toktyp == TOKEN_PRINT) {
+      *tokroot = (*tokroot)->next;
+      push(prog, Stmt_print(tokroot, region), region);
+    } else if ((*tokroot)->toktyp == TOKEN_LOCAL) {
+      *tokroot = (*tokroot)->next;
+      push(prog, Stmt_local(tokroot, region), region);
+    } else if ((*tokroot)->toktyp == TOKEN_LCURLY) {
+      push(prog, Stmt_block(tokroot, region), region);
+      if (*tokroot == NULL) {
+        printf("[BLOCK STATEMENT PARSING ERROR]: } expected, get NULL\n");
+        return (Stmts){0};
+      }
+      if ((*tokroot)->toktyp == TOKEN_RCURLY) {
+        *tokroot = (*tokroot)->next; // skip }
+      }
+    } else if (strncmp((*tokroot)->str.cstr, ";", 1) == 0) {
+      *tokroot = (*tokroot)->next;
+    } else {
+      push(prog, Stmt_expr(tokroot, region), region);
+    }
+  }
+  return prog;
+}
+
+void Stmt_print_stmt(Stmt stmt, int level) {
+  switch (stmt.stmt_type) {
+  case STMT_NIL:
+    printf("%*sNIL STMT\n", level, "");
+    break;
+  case STMT_PRINT:
+    printf("%*sPRINT STMT\n", level, "");
+    break;
+  case STMT_EXPR:
+    printf("%*sEXPR STMT\n", level, "");
+    break;
+  case STMT_LOCAL:
+    printf("%*sLOCAL STMT\n", level, "");
+    break;
+  case STMT_BLOCK:
+    printf("%*sBLOCK STMT\n", level, "");
+    for (size_t i = 0; i < stmt.stmts->used; i++) {
+      Stmt_print_stmt(stmt.stmts->data[i], level + 1);
+    }
+    break;
+  }
+  Node_print_detail(stmt.expr, 1 + level);
+}
+
+void Stmt_print_program(Stmts prog) {
+  for (size_t i = 0; i < prog.used; i++) {
+    Stmt_print_stmt(prog.data[i], 0);
+  }
+}
+
+void Stmt_interpret_program(Stmts prog, Region *region, hm_stack *var_stack) {
+  for (size_t i = 0; i < prog.used; i++) {
+    switch (prog.data[i].stmt_type) {
+    case STMT_EXPR:
+      Node_eval(prog.data[i].expr, region, var_stack);
+      break;
+    case STMT_PRINT:
+      Node_eval_print(Node_eval(prog.data[i].expr, region, var_stack));
+      break;
+    case STMT_LOCAL:
+      hm_stack current_scope = {0};
+      Hashmap *global_stack = hm_stack_last(*var_stack);
+      hm_stack_push(current_scope, *global_stack, region);
+      Node_eval(prog.data[i].expr, region, &current_scope);
+      break;
+    case STMT_BLOCK:
+      Hashmap *scope = region_alloc(sizeof(Hashmap), region);
+      Hashmap_init(scope, region);
+      hm_stack_push(*var_stack, *scope, region);
+      Stmt_interpret_program(*prog.data[i].stmts, region, var_stack);
+      hm_stack_pop(*var_stack);
+      break;
+    }
   }
 }
 
 int main(int argc, char **argv) {
   Region region = {0};
   region_init(&region);
-  Hashmap hm = {0};
-  Hashmap_init(&hm, &region);
+  Hashmap global_var = {0};
+  Hashmap_init(&global_var, &region);
+  hm_stack var_stack = {0};
+  hm_stack_push(var_stack, global_var, &region);
 
   if (argc == 2) {
     Token *root = tokenize(argv[1], &region);
@@ -1065,38 +1401,39 @@ int main(int argc, char **argv) {
   // Token_print(root);
   Token *tmp = root;
   Node *ast = pratt_parsing(&tmp, &region, 0);
-  Node_eval_print(Node_eval(ast, &region, &hm));
+  Node_eval_print(Node_eval(ast, &region, &var_stack));
   // Node_print(ast, 1);
   root = tokenize("d=1", &region);
   tmp = root;
   ast = pratt_parsing(&tmp, &region, 0);
-  Node_eval(ast, &region, &hm);
+  Node_eval(ast, &region, &var_stack);
   root = tokenize("l=2", &region);
   tmp = root;
   ast = pratt_parsing(&tmp, &region, 0);
-  Node_eval(ast, &region, &hm);
+  Node_eval(ast, &region, &var_stack);
   root = tokenize("t=3", &region);
   tmp = root;
   ast = pratt_parsing(&tmp, &region, 0);
-  Node_eval(ast, &region, &hm);
+  Node_eval(ast, &region, &var_stack);
 
   root = tokenize("a=(1+2)*-(3-(4*-(5-6)))--(-(7))", &region);
   tmp = root;
   ast = pratt_parsing(&tmp, &region, 0);
   // Node_print(ast, 1);
-  Node_eval(ast, &region, &hm);
-  if (ast != NULL) {
-    Node_eval_print(Node_eval(ast, &region, &hm));
-  }
+  Node_eval(ast, &region, &var_stack);
 
-  root = tokenize("a==b ? 0:1", &region);
+  root = tokenize("{print a1?a:433;}", &region);
+  Token_print(root);
+  tmp = root;
+  Stmts stmts = Stmt_parse(&tmp, &region);
+  Stmt_print_program(stmts);
+  Stmt_interpret_program(stmts, &region, &var_stack);
+
+  root = tokenize("a1", &region);
   tmp = root;
   ast = pratt_parsing(&tmp, &region, 0);
-  Node_print_detail(ast, 1);
-  Node_eval(ast, &region, &hm);
-  if (ast != NULL) {
-    Node_eval_print(Node_eval(ast, &region, &hm));
-  }
+  // Node_print(ast, 1);
+  Node_eval(ast, &region, &var_stack);
 
   char *command = NULL;
   while (1) {
@@ -1119,11 +1456,11 @@ int main(int argc, char **argv) {
       ast = pratt_parsing(&root, &region, 0);
     Node_print_detail(ast, 1);
     if (ast != NULL) {
-      Node_eval_print(Node_eval(ast, &region, &hm));
+      Node_eval_print(Node_eval(ast, &region, &var_stack));
     }
     free(command);
-    // printf("Mem region usage: %zu (bytes) %zu%%\n", region.used,
-    //        region.used * 100 / (REIGON_INIT_SIZE));
+    printf("Mem region usage: %zu (bytes) %zu%%\n", region.used,
+           region.used * 100 / (REIGON_INIT_SIZE));
     // region_free(&region);
     // region_init(&region);
   }
