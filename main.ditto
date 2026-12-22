@@ -1,0 +1,6 @@
+i=1;
+while i/5!=1 {
+    print "hello";
+    print i;
+    i=i+1;
+  }
