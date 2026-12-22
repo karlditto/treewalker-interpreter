@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+
+# this script is for testing statement parsing
+
+PASS=0
+FAIL=0
+RED=$'\e[38;5;196m'
+GREEN=$'\e[38;5;46m'
+RESET=$'\e[0m'
+prefix="$(dirname $0)"
+
+testcase() {
+  local res="$("$prefix"/ditto "" "$1")"
+  if [[ "$res" = $2 ]]; then
+    return 0
+  else
+    return 1
+  fi
+}
+
+# local statement
+txt='local a=1;'
+read -r -d '' target <<-EOF
+##LOCAL STMT
+| |=
+|  |a
+|  |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+# print statement
+txt='print a;'
+read -r -d '' target <<-EOF
+##PRINT STMT
+| |a
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+# expr statement
+txt='a=1;'
+read -r -d '' target <<-EOF
+##EXPR STMT
+| |=
+|  |a
+|  |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+# empty block statement
+txt='{}'
+read -r -d '' target <<-EOF
+##BLOCK STMT
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+# block statement
+txt='
+a=1;
+print a;
+{
+  local a=2;
+  print a;
+}
+'
+read -r -d '' target <<-EOF
+##EXPR STMT
+| |=
+|  |a
+|  |1
+##PRINT STMT
+| |a
+##BLOCK STMT
+# #LOCAL STMT
+|  |=
+|   |a
+|   |2
+# #PRINT STMT
+|  |a
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+#nested block statement
+txt='
+{
+  {
+    {
+      a=1;
+    }
+  }
+}
+'
+read -r -d '' target <<-EOF
+##BLOCK STMT
+# #BLOCK STMT
+#  #BLOCK STMT
+#   #EXPR STMT
+|    |=
+|     |a
+|     |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+#if statement
+txt='
+if a==1 {
+  print 'a';
+} else if (b==1) {
+  print 'b';
+} else {
+  print 'z';
+}
+'
+read -r -d '' target <<-EOF
+##IF COND
+| |==
+|  |a
+|  |1
+# #IF STMT
+#  #BLOCK STMT
+#   #PRINT STMT
+|    |a
+# #ELSE STMT
+#  #IF COND
+|   |==
+|    |b
+|    |1
+#   #IF STMT
+#    #BLOCK STMT
+#     #PRINT STMT
+|      |b
+#   #ELSE STMT
+#    #BLOCK STMT
+#     #PRINT STMT
+|      |z
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+#block statement inside if statement
+txt='
+if i==1 {
+  {
+  local i=1;
+  }
+}
+'
+read -r -d '' target <<-EOF
+##IF COND
+| |==
+|  |i
+|  |1
+# #IF STMT
+#  #BLOCK STMT
+#   #BLOCK STMT
+#    #LOCAL STMT
+|     |=
+|      |i
+|      |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+#if statement inside block statement
+txt='
+{
+  if i {
+    a;
+  }
+}
+'
+read -r -d '' target <<-EOF
+##BLOCK STMT
+# #IF COND
+|  |i
+#  #IF STMT
+#   #BLOCK STMT
+#    #EXPR STMT
+|     |a
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+echo -e PASS:"$GREEN$PASS$RESET" FAIL:"$RED$FAIL$RESET"
