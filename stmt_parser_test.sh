@@ -249,4 +249,26 @@ else
   ((FAIL += 1))
 fi
 
+#nested block with a statement immediately follows, claude find this bug, after that, my account got banned
+txt='
+{ {print 1;} print 2; }
+'
+read -r -d '' target <<-EOF
+##BLOCK STMT
+# #BLOCK STMT
+#  #PRINT STMT
+|   |1
+# #PRINT STMT
+|  |2 
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
 echo -e PASS:"$GREEN$PASS$RESET" FAIL:"$RED$FAIL$RESET"
