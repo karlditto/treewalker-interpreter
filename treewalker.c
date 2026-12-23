@@ -834,7 +834,7 @@ typedef struct {
 #define hm_stack_first(xs) (assert((xs).used > 0), &((xs).data[0]))
 
 Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
-  Node *node = region_alloc(sizeof(Region), mem->workarea);
+  Node *node = region_alloc(sizeof(Node), mem->workarea);
   node->token = region_alloc(sizeof(Token), mem->workarea);
   if (root == NULL) {
     node->ndtyp = NODE_NIL;
@@ -1382,7 +1382,6 @@ Stmt *Stmt_block(Token **tokroot, Memory *mem) {
       }
       if ((*tokroot)->toktyp == TOKEN_RCURLY) {
         *tokroot = (*tokroot)->next; // skip }
-        break;
       }
     } else if (strncmp((*tokroot)->str.cstr, ";", 1) == 0) {
       *tokroot = (*tokroot)->next;
