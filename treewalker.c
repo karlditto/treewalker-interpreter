@@ -20,14 +20,14 @@
 #include <unistd.h>
 
 // bumper allocator
-#define REIGON_INIT_SIZE 1024 * 1024 * 16
+#define REIGON_INIT_SIZE 1024 * 1024
 typedef struct {
   char *data;
   size_t size;
   size_t used;
 } Region;
-void region_init(Region *region) {
-  region->data = calloc(1, REIGON_INIT_SIZE);
+void region_init(Region *region, size_t size) {
+  region->data = calloc(1, size);
   if (region->data == NULL)
     return;
   region->size = REIGON_INIT_SIZE;
@@ -63,6 +63,7 @@ void region_free(Region *region) {
 typedef struct {
   Region *workarea;
   Region *bytes;
+  Region *throwaway;
 } Memory;
 
 // string view
@@ -790,15 +791,15 @@ int Hashmap_append(Hashmap *hm, String var, Node val) {
   return (int)idx;
 }
 Node *Hashmap_find(Hashmap *hm, Memory *mem, String var) {
-  Node *node = region_alloc(sizeof(Node), mem->workarea);
-  node->token = region_alloc(sizeof(Token), mem->workarea);
   if (hm == NULL) {
     printf("[HASHMAP ERROR]: hashmap is NULL\n");
-    return node;
+    return NULL;
   }
   unsigned long idx = hash(var) % hm->size;
   for (size_t i = 0; i < hm->size && hm->items[idx].occupied; i++) {
     if (String_equal(hm->items[idx].var, var)) {
+      Node *node = region_alloc(sizeof(Node), mem->throwaway);
+      node->token = region_alloc(sizeof(Token), mem->throwaway);
       node->ndtyp = hm->items[idx].ndtyp;
       node->token->toktyp = hm->items[idx].toktyp;
       node->token->ival = hm->items[idx].ival;
@@ -811,7 +812,7 @@ Node *Hashmap_find(Hashmap *hm, Memory *mem, String var) {
   }
   // printf("[HASHMAP ERROR]: variable %.*s not found\n", (int)var.len,
   // var.cstr);
-  return node;
+  return NULL;
 }
 typedef struct {
   Hashmap *data;
@@ -834,8 +835,8 @@ typedef struct {
 #define hm_stack_first(xs) (assert((xs).used > 0), &((xs).data[0]))
 
 Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
-  Node *node = region_alloc(sizeof(Node), mem->workarea);
-  node->token = region_alloc(sizeof(Token), mem->workarea);
+  Node *node = region_alloc(sizeof(Node), mem->throwaway);
+  node->token = region_alloc(sizeof(Token), mem->throwaway);
   if (root == NULL) {
     node->ndtyp = NODE_NIL;
     return node;
@@ -1239,11 +1240,13 @@ Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
   case NODE_IDENTIFIER: {
     for (int i = var_stack->used - 1; i > 0; i--) {
       Node *tmp_node = Hashmap_find(&var_stack->data[i], mem, root->token->str);
-      if (tmp_node->ndtyp != NODE_NIL) {
+      if (tmp_node != NULL) {
         return tmp_node;
       }
     }
-    return Hashmap_find(var_stack->data, mem, root->token->str);
+    Node *gloval_var_node =
+        Hashmap_find(var_stack->data, mem, root->token->str);
+    return gloval_var_node != NULL ? gloval_var_node : node;
   } break;
 
     //
@@ -1703,18 +1706,21 @@ void Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack) {
 void Stmt_interpret_program(Stmts prog, Memory *mem, hm_stack *var_stack) {
   for (size_t i = 0; i < prog.used; i++) {
     Stmt_interpret(&prog.data[i], mem, var_stack);
-    // clear variable hashmap
+    mem->throwaway->used = 0;
   }
 }
 
 int main(int argc, char **argv) {
   Region workarea = {0};
-  region_init(&workarea);
+  region_init(&workarea, REIGON_INIT_SIZE);
   Region bytes = {0};
-  region_init(&bytes);
+  region_init(&bytes, REIGON_INIT_SIZE);
+  Region throwaway = {0};
+  region_init(&throwaway, REIGON_INIT_SIZE);
   Memory mem = {0};
   mem.workarea = &workarea;
   mem.bytes = &bytes;
+  mem.throwaway = &throwaway;
   Hashmap global_var = {0};
   Hashmap_init(&global_var);
   hm_stack var_stack = {0};
@@ -1728,44 +1734,21 @@ int main(int argc, char **argv) {
     Node_print(ast, 1);
     region_free(mem.bytes);
     region_free(mem.workarea);
+    region_free(mem.throwaway);
     free(var_stack.data);
     free(global_var.items);
     return 0;
   }
 
-  // Node_print(ast, 1);
-  // root = tokenize("d=1", &region);
-  // tmp = root;
-  // ast = pratt_parsing(&tmp, &region, 0);
-  // Node_eval(ast, &region, &var_stack);
-  //
-  // root = tokenize("{a1=3333;a=a1;b=1,c=4;}", &mem);
-  // Token_print(root);
-  // tmp = root;
-  // Stmts stmts = Stmt_parse(&tmp, &mem);
-  // Stmt_print_program(stmts);
-  // Stmt_interpret_program(stmts, &mem, &var_stack);
   if (argc == 3) {
     Token *root = tokenize(argv[2], &mem);
     // Token_print(root);
     Token *tmp = root;
     Stmts stmts = Stmt_parse(&tmp, &mem);
     Stmt_print_program(stmts);
-    // Stmt_interpret_program(stmts, &mem, &var_stack);
-    // printf("workarea region usage: %zu (bytes)
-    // %zu%%\n", mem.workarea->used,
-    //        mem.workarea->used * 100 /
-    //        (REIGON_INIT_SIZE));
-    // printf("bytes region usage: %zu (bytes)
-    // %zu%%\n", mem.bytes->used,
-    //        mem.bytes->used * 100 /
-    //        (REIGON_INIT_SIZE));
-    // printf("state region usage: %zu (bytes)
-    // %zu%%\n", mem.state->used,
-    //        mem.state->used * 100 /
-    //        (REIGON_INIT_SIZE));
     region_free(mem.bytes);
     region_free(mem.workarea);
+    region_free(mem.throwaway);
     free(var_stack.data);
     free(global_var.items);
     return 0;
@@ -1794,17 +1777,21 @@ int main(int argc, char **argv) {
     memset(buf, 0, (uint64_t)statbuf.st_size + 1);
     assert(read(fd, buf, (uint64_t)statbuf.st_size) >= 0);
     root = tokenize(buf, &mem);
-    Token_print(root);
+    // Token_print(root);
     tmp = root;
     Stmts stmts = Stmt_parse(&tmp, &mem);
-    Stmt_print_program(stmts);
+    // Stmt_print_program(stmts);
     Stmt_interpret_program(stmts, &mem, &var_stack);
     // printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
     //        mem.workarea->used * 100 / (REIGON_INIT_SIZE));
     // printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
     //        mem.bytes->used * 100 / (REIGON_INIT_SIZE));
+    // printf("throwaway region usage: %zu (bytes) %zu%%\n",
+    // mem.throwaway->used,
+    //        mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
     region_free(mem.bytes);
     region_free(mem.workarea);
+    region_free(mem.throwaway);
     free(var_stack.data);
     free(global_var.items);
     return 0;
@@ -1836,8 +1823,9 @@ int main(int argc, char **argv) {
     free(command);
     printf("Mem region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
            mem.workarea->used * 100 / (REIGON_INIT_SIZE));
-    // region_free(mem.workarea);
-    // region_init(mem.workarea);
+    region_free(mem.workarea);
+    region_init(mem.workarea, REIGON_INIT_SIZE);
+    region_free(mem.throwaway);
   }
   printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
          mem.workarea->used * 100 / (REIGON_INIT_SIZE));
@@ -1845,6 +1833,7 @@ int main(int argc, char **argv) {
          mem.bytes->used * 100 / (REIGON_INIT_SIZE));
   region_free(mem.bytes);
   region_free(mem.workarea);
+  region_free(mem.throwaway);
   free(var_stack.data);
   free(global_var.items);
 
