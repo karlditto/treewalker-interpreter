@@ -1960,6 +1960,15 @@ Node *Stmt_interpret_program(Stmts prog, Memory *mem, hm_stack *var_stack,
 }
 
 int main(int argc, char **argv) {
+  if (argc == 1) {
+    puts("Usage: ./ditto [flag] arg");
+    printf("%-*stest expression parser, input is a string\n"
+           "%-*stest statement parser, input is a string\n"
+           "%-*sinterpret a file\n"
+           "%-*sinteractive mode (expression)\n",
+           16, "--expr-parser", 16, "--stmt-parser", 16, "-f", 16, "-i");
+    return 0;
+  }
   Region workarea = {0};
   region_init(&workarea, REIGON_INIT_SIZE);
   Region bytes = {0};
@@ -1975,32 +1984,70 @@ int main(int argc, char **argv) {
   hm_stack var_stack = {0};
   hm_stack_push(var_stack, global_var);
 
-  if (argc == 2) {
-    Token *root = tokenize(argv[1], &mem);
-    // Token_print(root);
-    Token *tmp = root;
-    Node *ast = pratt_parsing(&tmp, &mem, 0);
-    Node_print(ast, 1);
-    region_free(mem.bytes);
-    region_free(mem.workarea);
-    region_free(mem.throwaway);
-    free(var_stack.data);
-    free(global_var.items);
-    return 0;
-  }
-
-  if (argc == 3) {
-    Token *root = tokenize(argv[2], &mem);
-    // Token_print(root);
-    Token *tmp = root;
-    Stmts stmts = Stmt_parse(&tmp, &mem);
-    Stmt_print_program(stmts);
-    region_free(mem.bytes);
-    region_free(mem.workarea);
-    region_free(mem.throwaway);
-    free(var_stack.data);
-    free(global_var.items);
-    return 0;
+  argc++;
+  argv++;
+  while (*argv) {
+    if (strncmp("--expr-parser", *argv, strlen(*argv)) == 0) {
+      Token *root = tokenize(argv[1], &mem);
+      // Token_print(root);
+      Token *tmp = root;
+      Node *ast = pratt_parsing(&tmp, &mem, 0);
+      Node_print(ast, 1);
+      region_free(mem.bytes);
+      region_free(mem.workarea);
+      region_free(mem.throwaway);
+      free(var_stack.data);
+      free(global_var.items);
+      return 0;
+    } else if (strncmp("--stmt-parser", *argv, strlen(*argv)) == 0) {
+      Token *root = tokenize(argv[1], &mem);
+      // Token_print(root);
+      Token *tmp = root;
+      Stmts stmts = Stmt_parse(&tmp, &mem);
+      Stmt_print_program(stmts);
+      region_free(mem.bytes);
+      region_free(mem.workarea);
+      region_free(mem.throwaway);
+      free(var_stack.data);
+      free(global_var.items);
+      return 0;
+    } else if (strncmp("-f", *argv, strlen(*argv)) == 0) {
+      int fd = open(argv[1], O_RDONLY);
+      if (fd < 0) {
+        perror("[COMMAND LINE ARG ERROR]");
+        exit(1);
+      }
+      struct stat statbuf = {0};
+      int ok = fstat(fd, &statbuf);
+      if (ok < 0) {
+        perror("[COMMAND LINE ARG ERROR]");
+        exit(1);
+      }
+      char buf[statbuf.st_size + 1];
+      memset(buf, 0, (uint64_t)statbuf.st_size + 1);
+      assert(read(fd, buf, (uint64_t)statbuf.st_size) >= 0);
+      Token *root = tokenize(buf, &mem);
+      Token_print(root);
+      Token *tmp = root;
+      Stmts stmts = Stmt_parse(&tmp, &mem);
+      Stmt_print_program(stmts);
+      Node *return_node = Stmt_interpret_program(stmts, &mem, &var_stack, 0);
+      int return_code = return_node->token->ival;
+      printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
+             mem.workarea->used * 100 / (REIGON_INIT_SIZE));
+      printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
+             mem.bytes->used * 100 / (REIGON_INIT_SIZE));
+      printf("throwaway region usage: %zu (bytes) %zu%%\n", mem.throwaway->used,
+             mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
+      region_free(mem.bytes);
+      region_free(mem.workarea);
+      region_free(mem.throwaway);
+      free(var_stack.data);
+      free(global_var.items);
+      return return_code;
+    } else if (strncmp("-i", *argv, strlen(*argv)) == 0) {
+      break;
+    }
   }
 
   Token *root = tokenize("\"Welcome to this tree-walker style "
@@ -2011,39 +2058,6 @@ int main(int argc, char **argv) {
   Node *ast = pratt_parsing(&tmp, &mem, 0);
   Node_eval_print(Node_eval(ast, &mem, &var_stack));
   if (argc == 4) {
-    int fd = open(argv[3], O_RDONLY);
-    if (fd < 0) {
-      perror("[COMMAND LINE ARG ERROR]");
-      exit(1);
-    }
-    struct stat statbuf = {0};
-    int ok = fstat(fd, &statbuf);
-    if (ok < 0) {
-      perror("[COMMAND LINE ARG ERROR]");
-      exit(1);
-    }
-    char buf[statbuf.st_size + 1];
-    memset(buf, 0, (uint64_t)statbuf.st_size + 1);
-    assert(read(fd, buf, (uint64_t)statbuf.st_size) >= 0);
-    root = tokenize(buf, &mem);
-    Token_print(root);
-    tmp = root;
-    Stmts stmts = Stmt_parse(&tmp, &mem);
-    Stmt_print_program(stmts);
-    Node *return_node = Stmt_interpret_program(stmts, &mem, &var_stack, 0);
-    int return_code = return_node->token->ival;
-    printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
-           mem.workarea->used * 100 / (REIGON_INIT_SIZE));
-    printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
-           mem.bytes->used * 100 / (REIGON_INIT_SIZE));
-    printf("throwaway region usage: %zu (bytes) %zu%%\n", mem.throwaway->used,
-           mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
-    region_free(mem.bytes);
-    region_free(mem.workarea);
-    region_free(mem.throwaway);
-    free(var_stack.data);
-    free(global_var.items);
-    return return_code;
   }
 
   char *command = NULL;

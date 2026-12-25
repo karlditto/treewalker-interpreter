@@ -10,7 +10,7 @@ RESET=$'\e[0m'
 prefix="$(dirname $0)"
 
 testcase() {
-  local res="$("$prefix"/ditto "" "$1")"
+  local res="$("$prefix"/ditto --stmt-parser "$1")"
   if [[ "$res" = $2 ]]; then
     return 0
   else
@@ -31,8 +31,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -47,8 +47,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -65,8 +65,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -80,8 +80,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -114,8 +114,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -143,8 +143,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -186,8 +186,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -217,8 +217,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -244,8 +244,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -266,8 +266,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 
@@ -289,8 +289,8 @@ if [[ $? -eq 0 ]]; then
   ((PASS += 1))
 else
   echo test "$txt" failed
-  echo AST output: "$("$prefix"/ditto "" "$txt")"
-  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
   ((FAIL += 1))
 fi
 

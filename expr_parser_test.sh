@@ -10,7 +10,7 @@ RESET=$'\e[0m'
 prefix="$(dirname $0)"
 
 testcase() {
-  local res="$("$prefix"/ditto "$1")"
+  local res="$("$prefix"/ditto --expr-parser "$1")"
   if [[ "$res" = $2 ]]; then
     return 0
   else

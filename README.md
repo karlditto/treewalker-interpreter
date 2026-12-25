@@ -1,6 +1,6 @@
 ## Usage with source file
 
-./ditto "" "" main.ditto
+./ditto -f fibonacci.ditto
 
 ## or just type expression
 
