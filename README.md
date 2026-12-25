@@ -4,6 +4,10 @@
 
 ## or just type expression
 
+./ditto -i
+
+## for more help
+
 ./ditto
 
 ## Expression Examples
