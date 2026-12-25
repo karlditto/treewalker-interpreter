@@ -271,4 +271,27 @@ else
   ((FAIL += 1))
 fi
 
+#test return statement
+txt='
+a=1;
+return a;
+'
+read -r -d '' target <<-EOF
+##EXPR STMT
+| |=
+|  |a
+|  |1
+##RETURN STMT
+| |a
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto "" "$txt")"
+  diff <(echo "$("$prefix"/ditto "" "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
 echo -e PASS:"$GREEN$PASS$RESET" FAIL:"$RED$FAIL$RESET"

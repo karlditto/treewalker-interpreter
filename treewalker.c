@@ -8,6 +8,7 @@
 #include <readline/chardefs.h>
 #include <readline/history.h>
 #include <readline/readline.h>
+#include <readline/rltypedefs.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,7 +21,7 @@
 #include <unistd.h>
 
 // bumper allocator
-#define REIGON_INIT_SIZE 1024 * 1024
+#define REIGON_INIT_SIZE 1024 * 1024 * 8
 typedef struct {
   char *data;
   size_t size;
@@ -44,6 +45,7 @@ void *region_alloc(size_t size, Region *region) {
   void *ptr = region->data + region->used;
   size_t pad = (unsigned long)ptr % 8 == 0 ? 0 : 8 - (unsigned long)ptr % 8;
   region->used += size + pad;
+  memset(ptr + pad, 0, size);
   return ptr + pad;
 };
 void *region_realloc(void *orig, size_t orig_size, size_t size,
@@ -64,6 +66,7 @@ typedef struct {
   Region *workarea;
   Region *bytes;
   Region *throwaway;
+  Region *function;
 } Memory;
 
 // string view
@@ -129,6 +132,10 @@ typedef enum {
   TOKEN_CONTINUE,
   // NOTE: break and continue not implemented
 
+  // function & return
+  TOKEN_FUNC,
+  TOKEN_RETURN,
+
   TOKEN_CNT,
 } Token_Type;
 struct Token {
@@ -181,6 +188,12 @@ const char *TOKEN_tocstr(Token_Type toktyp) {
     break;
   case TOKEN_ELSE:
     return "TOKEN_ELSE";
+    break;
+  case TOKEN_RETURN:
+    return "TOKEN_RETURN";
+    break;
+  case TOKEN_FUNC:
+    return "TOKEN_FUNC";
     break;
   }
   return "TOKEN_UNKNOWN";
@@ -353,6 +366,8 @@ Token *tokenize(char *str, Memory *mem) {
         tok->toktyp = TOKEN_BREAK;
       if (String_cmp(tok->str, (String){.cstr = "continue", .len = 8}) == 0)
         tok->toktyp = TOKEN_CONTINUE;
+      if (String_cmp(tok->str, (String){.cstr = "return", .len = 6}) == 0)
+        tok->toktyp = TOKEN_RETURN;
       cur_tok->next = tok;
       cur_tok = cur_tok->next;
       str += current - str;
@@ -416,6 +431,13 @@ typedef enum {
   // self inc/dec
   NODE_INCREMENT,
   NODE_DECREMENT,
+
+  // function call
+  NODE_CALL,
+
+  // function & return
+  NODE_FUNC,
+  NODE_RETURN,
   NODE_CNT,
 } Node_Type;
 struct Node {
@@ -572,6 +594,15 @@ const char *Node_tocstr(Node *node) {
   case NODE_DECREMENT:
     return "NODE_DECREMENT";
     break;
+  case NODE_CALL:
+    return "NODE_CALL";
+    break;
+  case NODE_RETURN:
+    return "NODE_RETURN";
+    break;
+  case NODE_FUNC:
+    return "NODE_FUNC";
+    break;
 
   case NODE_RPAREN:
   case NODE_LPAREN:
@@ -681,7 +712,9 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
     }
     while (strncmp((*tokroot)->str.cstr, "+", (*tokroot)->str.len) == 0 ||
            strncmp((*tokroot)->str.cstr, "-", (*tokroot)->str.len) == 0 ||
-           strncmp((*tokroot)->str.cstr, "!", (*tokroot)->str.len) == 0) {
+           strncmp((*tokroot)->str.cstr, "!", (*tokroot)->str.len) == 0 ||
+           strncmp((*tokroot)->str.cstr, "++", (*tokroot)->str.len) == 0 ||
+           strncmp((*tokroot)->str.cstr, "--", (*tokroot)->str.len) == 0) {
       Node *node = Node_token(*tokroot, mem);
       tmp->rhs = node;
       tmp = tmp->rhs;
@@ -736,6 +769,27 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
       operator->lhs = lhs;
       lhs = operator;
       *tokroot = (*tokroot)->next;
+      continue;
+    }
+    if (String_cmp(operator->token->str, (String){.cstr = "(", .len = 1}) ==
+        0) {
+      Node *call_node = region_alloc(sizeof(Node), mem->workarea);
+      call_node->token = region_alloc(sizeof(Token), mem->workarea);
+      call_node->ndtyp = NODE_CALL;
+      call_node->lhs = lhs;
+      if ((*tokroot)->next != NULL &&
+          strncmp((*tokroot)->next->str.cstr, ")", (*tokroot)->str.len) == 0) {
+        *tokroot = (*tokroot)->next;
+        *tokroot = (*tokroot)->next;
+        lhs = call_node;
+        continue;
+      }
+      call_node->rhs = pratt_parsing(tokroot, mem, 0);
+      if (call_node->rhs == NULL) {
+        printf("[PARSING ERROR]: function call parsing error\n");
+        return NULL;
+      }
+      lhs = call_node;
       continue;
     }
     if (operator->token->toktyp == TOKEN_OPERATOR) {
@@ -1420,6 +1474,8 @@ typedef enum {
   STMT_BLOCK,
   STMT_IF,
   STMT_WHILE,
+  STMT_RETURN,
+  STMT_FUNC,
   STMT_TYPE_CNT,
 } Stmt_Type;
 
@@ -1483,6 +1539,17 @@ Stmt *Stmt_print(Token **tokroot, Memory *mem) {
   stmt->stmt_type = STMT_PRINT;
   return stmt;
 }
+
+Stmt *Stmt_return(Token **tokroot, Memory *mem) {
+  Node *expr = pratt_parsing(tokroot, mem, 0);
+  Stmt *stmt = region_alloc(sizeof(Stmt), mem->workarea);
+  if (expr == NULL)
+    return stmt;
+  stmt->expr = expr;
+  stmt->stmt_type = STMT_RETURN;
+  return stmt;
+}
+
 Stmt *Stmt_if(Token **tokroot, Memory *mem);
 Stmt *Stmt_while(Token **tokroot, Memory *mem);
 Stmt *Stmt_block(Token **tokroot, Memory *mem) {
@@ -1496,6 +1563,9 @@ Stmt *Stmt_block(Token **tokroot, Memory *mem) {
     } else if ((*tokroot)->toktyp == TOKEN_LOCAL) {
       *tokroot = (*tokroot)->next;
       push(*(stmt->stmts), *Stmt_local(tokroot, mem), mem);
+    } else if ((*tokroot)->toktyp == TOKEN_RETURN) {
+      *tokroot = (*tokroot)->next;
+      push(*(stmt->stmts), *Stmt_return(tokroot, mem), mem);
     } else if ((*tokroot)->toktyp == TOKEN_IF) {
       push(*(stmt->stmts), *Stmt_if(tokroot, mem), mem);
     } else if ((*tokroot)->toktyp == TOKEN_WHILE) {
@@ -1661,12 +1731,34 @@ Stmts Stmt_parse(Token **tokroot, Memory *mem) {
         return (Stmts){0};
       }
       if (*tokroot == NULL) {
-        printf("[PRINT STATEMENT PARSING ERROR]: ; "
+        printf("[LOCAL STATEMENT PARSING ERROR]: ; "
                "expected, get null\n");
         return (Stmts){0};
       }
       if (String_cmp((*tokroot)->str, (String){.cstr = ";", .len = 1}) != 0) {
-        printf("[PRINT STATEMENT PARSING ERROR]: ; "
+        printf("[LOCAL STATEMENT PARSING ERROR]: ; "
+               "expected, get %.*s\n",
+               STRING_PLUG((*tokroot)->str));
+        return (Stmts){0};
+      }
+      push(prog, *stmt, mem);
+
+    } else if ((*tokroot)->toktyp == TOKEN_RETURN) {
+      // return EXPR;
+      *tokroot = (*tokroot)->next;
+      Stmt *stmt = Stmt_return(tokroot, mem);
+      if (stmt->stmt_type == STMT_NIL) {
+        printf("[RETURN STATEMENT PARSING ERROR]: nil "
+               "stmt returned\n");
+        return (Stmts){0};
+      }
+      if (*tokroot == NULL) {
+        printf("[RETURN STATEMENT PARSING ERROR]: ; "
+               "expected, get null\n");
+        return (Stmts){0};
+      }
+      if (String_cmp((*tokroot)->str, (String){.cstr = ";", .len = 1}) != 0) {
+        printf("[RETURN STATEMENT PARSING ERROR]: ; "
                "expected, get %.*s\n",
                STRING_PLUG((*tokroot)->str));
         return (Stmts){0};
@@ -1744,6 +1836,9 @@ void Stmt_print_stmt(Stmt stmt, int level) {
   case STMT_PRINT:
     printf("#%*s#PRINT STMT\n", level, "");
     break;
+  case STMT_RETURN:
+    printf("#%*s#RETURN STMT\n", level, "");
+    break;
   case STMT_EXPR:
     printf("#%*s#EXPR STMT\n", level, "");
     break;
@@ -1782,10 +1877,16 @@ void Stmt_print_program(Stmts prog) {
   }
 }
 
-void Stmt_interpret_program(Stmts prog, Memory *mem, hm_stack *var_stack);
-void Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack) {
+Node *Stmt_interpret_program(
+    Stmts prog, Memory *mem, hm_stack *var_stack,
+    int depth); // NOTE: add this depth arg to determine when it's okay to free
+                // throwaway arena, becuase interleaved recursive function call
+                // makes memory tangled. when depth is 0, it's okay to free
+Node *Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack, int depth) {
+  Node *node = region_alloc(sizeof(Node), mem->throwaway);
+  node->token = region_alloc(sizeof(Token), mem->throwaway);
   if (stmt == NULL) {
-    return;
+    return node;
   }
   switch (stmt->stmt_type) {
   case STMT_EXPR:
@@ -1793,6 +1894,9 @@ void Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack) {
     break;
   case STMT_PRINT:
     Node_eval_print(Node_eval(stmt->expr, mem, var_stack));
+    break;
+  case STMT_RETURN:
+    return Node_eval(stmt->expr, mem, var_stack); // NOTE: to cascading return
     break;
   case STMT_LOCAL:
     // construct a hm_stack variable what only has the last hashmap in the
@@ -1806,32 +1910,53 @@ void Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack) {
     break;
   case STMT_IF:
     if (Node_eval(stmt->ifcond, mem, var_stack)->token->ival > 0) {
-      Stmt_interpret(stmt->ifstmt, mem, var_stack);
+      Node *return_node =
+          Stmt_interpret(stmt->ifstmt, mem, var_stack, depth + 1);
+      if (return_node->ndtyp != NODE_NIL)
+        return return_node;
     } else {
-      Stmt_interpret(stmt->elsestmt, mem, var_stack);
+      Node *return_node =
+          Stmt_interpret(stmt->elsestmt, mem, var_stack, depth + 1);
+      if (return_node->ndtyp != NODE_NIL)
+        return return_node;
     }
     break;
   case STMT_WHILE:
     while (Node_eval(stmt->whilecond, mem, var_stack)->token->ival > 0) {
-      Stmt_interpret(stmt->whilestmt, mem, var_stack);
+      Node *return_node =
+          Stmt_interpret(stmt->whilestmt, mem, var_stack, depth + 1);
+      if (return_node->ndtyp != NODE_NIL)
+        return return_node;
     }
     break;
   case STMT_BLOCK:
     Hashmap scope = {0};
     Hashmap_init(&scope);
     hm_stack_push(*var_stack, scope);
-    Stmt_interpret_program(*stmt->stmts, mem, var_stack);
+    Node *return_node =
+        Stmt_interpret_program(*stmt->stmts, mem, var_stack, depth + 1);
     free(hm_stack_last(*var_stack)->items);
     hm_stack_pop(*var_stack);
+    if (return_node->ndtyp != NODE_NIL)
+      return return_node;
     break;
   }
+  return node;
 }
 
-void Stmt_interpret_program(Stmts prog, Memory *mem, hm_stack *var_stack) {
+Node *Stmt_interpret_program(Stmts prog, Memory *mem, hm_stack *var_stack,
+                             int depth) {
   for (size_t i = 0; i < prog.used; i++) {
-    Stmt_interpret(&prog.data[i], mem, var_stack);
-    mem->throwaway->used = 0;
+    Node *res = Stmt_interpret(&prog.data[i], mem, var_stack, depth);
+    if (res->ndtyp != NODE_NIL)
+      return res;
+    else if (depth == 0) {
+      mem->throwaway->used = 0;
+    }
   }
+  Node *node = region_alloc(sizeof(Node), mem->throwaway);
+  node->token = region_alloc(sizeof(Token), mem->throwaway);
+  return node;
 }
 
 int main(int argc, char **argv) {
@@ -1901,11 +2026,12 @@ int main(int argc, char **argv) {
     memset(buf, 0, (uint64_t)statbuf.st_size + 1);
     assert(read(fd, buf, (uint64_t)statbuf.st_size) >= 0);
     root = tokenize(buf, &mem);
-    // Token_print(root);
+    Token_print(root);
     tmp = root;
     Stmts stmts = Stmt_parse(&tmp, &mem);
-    // Stmt_print_program(stmts);
-    Stmt_interpret_program(stmts, &mem, &var_stack);
+    Stmt_print_program(stmts);
+    Node *return_node = Stmt_interpret_program(stmts, &mem, &var_stack, 0);
+    int return_code = return_node->token->ival;
     printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
            mem.workarea->used * 100 / (REIGON_INIT_SIZE));
     printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
@@ -1917,7 +2043,7 @@ int main(int argc, char **argv) {
     region_free(mem.throwaway);
     free(var_stack.data);
     free(global_var.items);
-    return 0;
+    return return_code;
   }
 
   char *command = NULL;
@@ -1939,6 +2065,12 @@ int main(int argc, char **argv) {
     Node *ast = {0};
     if (root != NULL)
       ast = pratt_parsing(&root, &mem, 0);
+    if (root != NULL) {
+      // should only be used here
+      printf("[PARSING ERROR]: token not fully consumed\n");
+      free(command);
+      continue;
+    }
     Node_print_detail(ast, 1);
     if (ast != NULL) {
       Node_eval_print(Node_eval(ast, &mem, &var_stack));
