@@ -368,6 +368,8 @@ Token *tokenize(char *str, Memory *mem) {
         tok->toktyp = TOKEN_CONTINUE;
       if (String_cmp(tok->str, (String){.cstr = "return", .len = 6}) == 0)
         tok->toktyp = TOKEN_RETURN;
+      if (String_cmp(tok->str, (String){.cstr = "func", .len = 4}) == 0)
+        tok->toktyp = TOKEN_FUNC;
       cur_tok->next = tok;
       cur_tok = cur_tok->next;
       str += current - str;
@@ -767,6 +769,7 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
     if (operator->ndtyp == NODE_INCREMENT ||
         operator->ndtyp == NODE_DECREMENT) {
       operator->lhs = lhs;
+
       lhs = operator;
       *tokroot = (*tokroot)->next;
       continue;
@@ -775,6 +778,7 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
         0) {
       Node *call_node = region_alloc(sizeof(Node), mem->workarea);
       call_node->token = region_alloc(sizeof(Token), mem->workarea);
+      call_node->token->str = (String){.cstr = "FUNC CALL()", .len = 11};
       call_node->ndtyp = NODE_CALL;
       call_node->lhs = lhs;
       if ((*tokroot)->next != NULL &&
@@ -834,6 +838,7 @@ typedef enum {
   VAR_TYPE_INT,
   VAR_TYPE_FLOAT,
   VAR_TYPE_STR,
+  VAR_TYPE_FUNC,
   VAR_TYPE_CNT
 } Var_Type;
 typedef struct {
@@ -916,8 +921,10 @@ Node *Hashmap_find(Hashmap *hm, Memory *mem, String var) {
   // var.cstr);
   return NULL;
 }
+typedef struct FnHashmap FnHashmap;
 typedef struct {
   Hashmap *data;
+  FnHashmap *fnhashmap;
   size_t used;
   size_t size;
 } hm_stack;
@@ -935,6 +942,70 @@ typedef struct {
 #define hm_stack_pop(xs) (assert((xs).used > 0), &((xs).data[--((xs).used)]))
 #define hm_stack_last(xs) (assert((xs).used > 0), &((xs).data[(xs).used - 1]))
 #define hm_stack_first(xs) (assert((xs).used > 0), &((xs).data[0]))
+
+typedef struct {
+  Node *data;
+  size_t used;
+  size_t size;
+} Node_Arg_List;
+void Arg_List_push(Node_Arg_List *list, Node *arg, Memory *mem) {
+  if (list->used >= list->size) {
+    if (list->size == 0)
+      list->size = 4;
+    else
+      list->size *= 2;
+    list->data =
+        region_realloc(list->data, sizeof(list->data[0]) * list->used,
+                       sizeof(list->data[0]) * list->size, mem->throwaway);
+  }
+  list->data[list->used++] = *arg;
+}
+void Arg_Node_traverse(Node *root, Node_Arg_List *list, Memory *mem) {
+  if (root == NULL) {
+    return;
+  }
+  if (root->ndtyp == NODE_IDENTIFIER || root->ndtyp == NODE_INT ||
+      root->ndtyp == NODE_FLOAT || root->ndtyp == NODE_STR) {
+    // printf("%.*s\n", STRING_PLUG(root->token->str));
+    Arg_List_push(list, root, mem);
+  }
+  Arg_Node_traverse(root->lhs, list, mem);
+  Arg_Node_traverse(root->rhs, list, mem);
+}
+typedef struct Stmt Stmt;
+typedef struct Stmts Stmts;
+typedef enum {
+  STMT_NIL,
+  STMT_EXPR,
+  STMT_PRINT,
+  STMT_LOCAL,
+  STMT_BLOCK,
+  STMT_IF,
+  STMT_WHILE,
+  STMT_RETURN,
+  STMT_FUNC,
+  STMT_TYPE_CNT,
+} Stmt_Type;
+
+struct Stmts {
+  Stmt *data;
+  size_t size;
+  size_t used;
+};
+struct Stmt {
+  Stmt_Type stmt_type;
+  Node *expr;      // expression statement
+  Stmts *stmts;    // block statement
+  Node *ifcond;    // if condition and it's an expression
+  Stmt *ifstmt;    // if statement
+  Stmt *elsestmt;  // else statement
+  Node *whilecond; // while condition
+  Stmt *whilestmt; // for statement
+  Node *fn_name_n_arg;
+  Stmt *fn_body;
+};
+Stmt *FnHashmap_find(FnHashmap *hm, Memory *mem, String fn_name);
+Node *Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack, int depth);
 
 Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
   Node *node = region_alloc(sizeof(Node), mem->throwaway);
@@ -1433,6 +1504,30 @@ Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
       }
     }
   } break;
+  case NODE_CALL: {
+    Hashmap scope = {0};
+    Hashmap_init(&scope);
+    hm_stack current_scope = {0};
+    hm_stack_push(current_scope, scope);
+    String fn_name = root->lhs->token->str;
+    Node *arg_node = root->rhs;
+    Stmt *fn_body = FnHashmap_find(var_stack->fnhashmap, mem, fn_name);
+    Node_Arg_List arg_name_list = {0};
+    Node_Arg_List arg_list = {0};
+    Arg_Node_traverse(fn_body->fn_name_n_arg->rhs, &arg_name_list, mem);
+    Arg_Node_traverse(arg_node, &arg_list, mem);
+    for (int i = 0; i < arg_list.used; i++) {
+      Hashmap_append(current_scope.data, arg_name_list.data[i].token->str,
+                     arg_list.data[i]);
+    }
+    Node *func_return =
+        Stmt_interpret(fn_body->fn_body, mem, &current_scope, 1);
+
+    free(scope.items);
+    free(current_scope.data);
+    return func_return;
+    break;
+  }
 
     //
   }
@@ -1466,36 +1561,6 @@ void Node_eval_print(Node *node) {
   }
 }
 
-typedef enum {
-  STMT_NIL,
-  STMT_EXPR,
-  STMT_PRINT,
-  STMT_LOCAL,
-  STMT_BLOCK,
-  STMT_IF,
-  STMT_WHILE,
-  STMT_RETURN,
-  STMT_FUNC,
-  STMT_TYPE_CNT,
-} Stmt_Type;
-
-typedef struct Stmt Stmt;
-typedef struct Stmts Stmts;
-struct Stmts {
-  Stmt *data;
-  size_t size;
-  size_t used;
-};
-struct Stmt {
-  Stmt_Type stmt_type;
-  Node *expr;      // expression statement
-  Stmts *stmts;    // block statement
-  Node *ifcond;    // if condition and it's an expression
-  Stmt *ifstmt;    // if statement
-  Stmt *elsestmt;  // else statement
-  Node *whilecond; // while condition
-  Stmt *whilestmt; // for statement
-};
 #define push(xs, x, mem)                                                       \
   do {                                                                         \
     if ((xs).used >= (xs).size) {                                              \
@@ -1510,6 +1575,71 @@ struct Stmt {
     (xs).data[(xs).used++] = (x);                                              \
   } while (0)
 
+typedef struct {
+  String fn_name;
+  int occupied;
+  Stmt *fn_stmt;
+} FnEntry;
+struct FnHashmap {
+  FnEntry *items;
+  size_t used;
+  size_t size;
+};
+void FnHashmap_init(FnHashmap *hm) {
+  if (hm == NULL)
+    return;
+  else
+    hm->items = calloc(1, sizeof(FnEntry) * HASH_MAP_BUCKET_SIZE);
+  hm->used = 0;
+  hm->size = HASH_MAP_BUCKET_SIZE;
+}
+int FnHashmap_append(FnHashmap *hm, String fn_name, Stmt *fn_stmt) {
+  if (hm == NULL) {
+    printf("[HASHMAP ERROR]: hashmap is NULL\n");
+    return -1;
+  }
+  unsigned long idx = hash(fn_name) % hm->size;
+  for (size_t i = 0; i < hm->size && hm->items[idx].occupied; i++) {
+    if (String_equal(hm->items[idx].fn_name, fn_name)) {
+      hm->items[idx].fn_name = fn_name;
+      hm->items[idx].fn_stmt = fn_stmt;
+      hm->items[idx].occupied = 1;
+      return (int)idx;
+    }
+    idx = (idx + 1) % hm->size;
+  }
+  if (hm->used >= HASH_MAP_BUCKET_SIZE / 2) {
+    printf("[HASHMAP ERROR]: hashmap full for variable %.*s\n",
+           (int)fn_name.len, fn_name.cstr);
+    return -1;
+  }
+  hm->items[idx].fn_name = fn_name;
+  hm->items[idx].fn_stmt = fn_stmt;
+  hm->items[idx].occupied = 1;
+  hm->used++;
+  return (int)idx;
+}
+Stmt *FnHashmap_find(FnHashmap *hm, Memory *mem, String fn_name) {
+  if (hm == NULL) {
+    printf("[HASHMAP ERROR]: hashmap is NULL\n");
+    return NULL;
+  }
+  unsigned long idx = hash(fn_name) % hm->size;
+  for (size_t i = 0; i < hm->size && hm->items[idx].occupied; i++) {
+    if (String_equal(hm->items[idx].fn_name, fn_name)) {
+      // return &hm->items[idx].typ_n_val;
+      return hm->items[idx].fn_stmt;
+    }
+    idx = (idx + 1L) % hm->size;
+  }
+  // printf("[HASHMAP ERROR]: variable %.*s not found\n", (int)var.len,
+  // var.cstr);
+  return NULL;
+}
+
+Stmt *Stmt_block(Token **tokroot, Memory *mem);
+Stmt *Stmt_if(Token **tokroot, Memory *mem);
+Stmt *Stmt_while(Token **tokroot, Memory *mem);
 Stmt *Stmt_expr(Token **tokroot, Memory *mem) {
   Node *expr = pratt_parsing(tokroot, mem, 0);
   Stmt *stmt = region_alloc(sizeof(Stmt), mem->workarea);
@@ -1550,8 +1680,40 @@ Stmt *Stmt_return(Token **tokroot, Memory *mem) {
   return stmt;
 }
 
-Stmt *Stmt_if(Token **tokroot, Memory *mem);
-Stmt *Stmt_while(Token **tokroot, Memory *mem);
+Stmt *Stmt_func(Token **tokroot, Memory *mem) {
+  Stmt *stmt = region_alloc(sizeof(Stmt), mem->function);
+  *tokroot = (*tokroot)->next; // skip func keyword
+  Node *fn_arg = pratt_parsing(tokroot, mem, 0);
+  if (*tokroot == NULL) {
+    printf("[FUNC STATEMENT PARSING ERROR]: { "
+           "expected, get null\n");
+    return stmt;
+  }
+  if ((*tokroot)->toktyp != TOKEN_LCURLY) {
+    printf("[FUNC STATEMENT PARSING ERROR]: { "
+           "expected, get %.*s\n",
+           STRING_PLUG((*tokroot)->str));
+    return stmt;
+  }
+  Stmt *fn_body = Stmt_block(tokroot, mem);
+  if (*tokroot == NULL) {
+    printf("[FUNC STATEMENT PARSING ERROR]: } "
+           "expected, get null\n");
+    return stmt;
+  }
+  if ((*tokroot)->toktyp != TOKEN_RCURLY) {
+    printf("[FUNC STATEMENT PARSING ERROR]: } "
+           "expected, get %.*s\n",
+           STRING_PLUG((*tokroot)->str));
+    return stmt;
+  }
+  *tokroot = (*tokroot)->next; // skip }
+  stmt->fn_name_n_arg = fn_arg;
+  stmt->fn_body = fn_body;
+  stmt->stmt_type = STMT_FUNC;
+  return stmt;
+}
+
 Stmt *Stmt_block(Token **tokroot, Memory *mem) {
   *tokroot = (*tokroot)->next; // skip {
   Stmt *stmt = region_alloc(sizeof(Stmt), mem->workarea);
@@ -1570,6 +1732,8 @@ Stmt *Stmt_block(Token **tokroot, Memory *mem) {
       push(*(stmt->stmts), *Stmt_if(tokroot, mem), mem);
     } else if ((*tokroot)->toktyp == TOKEN_WHILE) {
       push(*(stmt->stmts), *Stmt_while(tokroot, mem), mem);
+    } else if ((*tokroot)->toktyp == TOKEN_FUNC) {
+      push(*(stmt->stmts), *Stmt_func(tokroot, mem), mem);
     } else if ((*tokroot)->toktyp == TOKEN_LCURLY) {
       push(*(stmt->stmts), *Stmt_block(tokroot, mem), mem);
       if (*tokroot == NULL) {
@@ -1809,6 +1973,16 @@ Stmts Stmt_parse(Token **tokroot, Memory *mem) {
       }
       push(prog, *stmt, mem);
 
+    } else if ((*tokroot)->toktyp == TOKEN_FUNC) {
+      // func (EXPR) {STMT[S]}
+      Stmt *stmt = Stmt_func(tokroot, mem);
+      if (stmt->stmt_type == STMT_NIL) {
+        printf("[FUNC STATEMENT PARSING ERROR]: nil "
+               "stmt returned\n");
+        return (Stmts){0};
+      }
+      push(prog, *stmt, mem);
+
     } else {
       Stmt *stmt = Stmt_expr(tokroot, mem);
       if (*tokroot == NULL) {
@@ -1828,7 +2002,7 @@ Stmts Stmt_parse(Token **tokroot, Memory *mem) {
   return prog;
 }
 
-void Stmt_print_stmt(Stmt stmt, int level) {
+void Stmt_print_stmt(Stmt stmt, int level, int detail) {
   switch (stmt.stmt_type) {
   case STMT_NIL:
     printf("#%*s#NIL STMT\n", level, "");
@@ -1849,31 +2023,41 @@ void Stmt_print_stmt(Stmt stmt, int level) {
     printf("#%*s#IF COND\n", level, "");
     Node_print(stmt.ifcond, 1 + level);
     printf("#%*s#IF STMT\n", level + 1, "");
-    Stmt_print_stmt(*stmt.ifstmt, level + 2);
+    Stmt_print_stmt(*stmt.ifstmt, level + 2, detail);
     if (stmt.elsestmt != NULL) {
       printf("#%*s#ELSE STMT\n", level + 1, "");
-      Stmt_print_stmt(*stmt.elsestmt, level + 2);
+      Stmt_print_stmt(*stmt.elsestmt, level + 2, detail);
     }
     break;
   case STMT_WHILE:
     printf("#%*s#WHILE COND\n", level, "");
     Node_print(stmt.whilecond, 1 + level);
     printf("#%*s#WHILE STMT\n", level + 1, "");
-    Stmt_print_stmt(*stmt.whilestmt, level + 2);
+    Stmt_print_stmt(*stmt.whilestmt, level + 2, detail);
+    break;
+  case STMT_FUNC:
+    printf("#%*s#FUNC NAME & ARG\n", level, "");
+    Node_print(stmt.fn_name_n_arg, 1 + level);
+    printf("#%*s#FUNC BODY\n", level + 1, "");
+    Stmt_print_stmt(*stmt.fn_body, level + 2, detail);
     break;
   case STMT_BLOCK:
     printf("#%*s#BLOCK STMT\n", level, "");
     for (size_t i = 0; i < stmt.stmts->used; i++) {
-      Stmt_print_stmt(stmt.stmts->data[i], level + 1);
+      Stmt_print_stmt(stmt.stmts->data[i], level + 1, detail);
     }
     break;
   }
-  Node_print(stmt.expr, 1 + level);
+  if (detail == 0) {
+    Node_print(stmt.expr, 1 + level);
+  } else if (detail == 1) {
+    Node_print_detail(stmt.expr, 1 + level);
+  }
 }
 
-void Stmt_print_program(Stmts prog) {
+void Stmt_print_program(Stmts prog, int detail) {
   for (size_t i = 0; i < prog.used; i++) {
-    Stmt_print_stmt(prog.data[i], 0);
+    Stmt_print_stmt(prog.data[i], 0, detail);
   }
 }
 
@@ -1919,6 +2103,17 @@ Node *Stmt_interpret(Stmt *stmt, Memory *mem, hm_stack *var_stack, int depth) {
           Stmt_interpret(stmt->elsestmt, mem, var_stack, depth + 1);
       if (return_node->ndtyp != NODE_NIL)
         return return_node;
+    }
+    break;
+  case STMT_FUNC:
+    if (stmt->fn_name_n_arg->lhs->ndtyp != NODE_IDENTIFIER) {
+      printf("[STMT INTERPRET ERROR]: func name invalid\n");
+      return node;
+    }
+    int idx = FnHashmap_append(var_stack->fnhashmap,
+                               stmt->fn_name_n_arg->lhs->token->str, stmt);
+    if (idx < 0) {
+      return node;
     }
     break;
   case STMT_WHILE:
@@ -1975,13 +2170,19 @@ int main(int argc, char **argv) {
   region_init(&bytes, REIGON_INIT_SIZE);
   Region throwaway = {0};
   region_init(&throwaway, REIGON_INIT_SIZE);
+  Region function = {0};
+  region_init(&function, REIGON_INIT_SIZE);
   Memory mem = {0};
   mem.workarea = &workarea;
   mem.bytes = &bytes;
   mem.throwaway = &throwaway;
+  mem.function = &function;
   Hashmap global_var = {0};
+  FnHashmap fnhashmap = {0};
   Hashmap_init(&global_var);
+  FnHashmap_init(&fnhashmap);
   hm_stack var_stack = {0};
+  var_stack.fnhashmap = &fnhashmap;
   hm_stack_push(var_stack, global_var);
 
   argc++;
@@ -1996,20 +2197,24 @@ int main(int argc, char **argv) {
       region_free(mem.bytes);
       region_free(mem.workarea);
       region_free(mem.throwaway);
+      region_free(mem.function);
       free(var_stack.data);
       free(global_var.items);
+      free(var_stack.fnhashmap->items);
       return 0;
     } else if (strncmp("--stmt-parser", *argv, strlen(*argv)) == 0) {
       Token *root = tokenize(argv[1], &mem);
       // Token_print(root);
       Token *tmp = root;
       Stmts stmts = Stmt_parse(&tmp, &mem);
-      Stmt_print_program(stmts);
+      Stmt_print_program(stmts, 0);
       region_free(mem.bytes);
       region_free(mem.workarea);
       region_free(mem.throwaway);
+      region_free(mem.function);
       free(var_stack.data);
       free(global_var.items);
+      free(var_stack.fnhashmap->items);
       return 0;
     } else if (strncmp("-f", *argv, strlen(*argv)) == 0) {
       int fd = open(argv[1], O_RDONLY);
@@ -2030,7 +2235,7 @@ int main(int argc, char **argv) {
       Token_print(root);
       Token *tmp = root;
       Stmts stmts = Stmt_parse(&tmp, &mem);
-      Stmt_print_program(stmts);
+      Stmt_print_program(stmts, 1);
       Node *return_node = Stmt_interpret_program(stmts, &mem, &var_stack, 0);
       int return_code = return_node->token->ival;
       printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
@@ -2039,11 +2244,15 @@ int main(int argc, char **argv) {
              mem.bytes->used * 100 / (REIGON_INIT_SIZE));
       printf("throwaway region usage: %zu (bytes) %zu%%\n", mem.throwaway->used,
              mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
+      printf("function region usage: %zu (bytes) %zu%%\n", mem.function->used,
+             mem.function->used * 100 / (REIGON_INIT_SIZE));
       region_free(mem.bytes);
       region_free(mem.workarea);
       region_free(mem.throwaway);
+      region_free(mem.function);
       free(var_stack.data);
       free(global_var.items);
+      free(var_stack.fnhashmap->items);
       return return_code;
     } else if (strncmp("-i", *argv, strlen(*argv)) == 0) {
       break;
@@ -2104,7 +2313,9 @@ int main(int argc, char **argv) {
   region_free(mem.bytes);
   region_free(mem.workarea);
   region_free(mem.throwaway);
+  region_free(mem.function);
   free(var_stack.data);
+  free(var_stack.fnhashmap->items);
   free(global_var.items);
 
   return 0;

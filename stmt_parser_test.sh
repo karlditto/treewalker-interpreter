@@ -294,4 +294,93 @@ else
   ((FAIL += 1))
 fi
 
+#test func def and call
+txt='
+func sum(a,b){
+  print a+b;
+  return a+b;
+}
+sum(1,2);
+'
+read -r -d '' target <<-EOF
+##FUNC NAME & ARG
+| |FUNC CALL()
+|  |sum
+|  |,
+|   |a
+|   |b
+# #FUNC BODY
+#  #BLOCK STMT
+#   #PRINT STMT
+|    |+
+|     |a
+|     |b
+#   #RETURN STMT
+|    |+
+|     |a
+|     |b
+##EXPR STMT
+| |FUNC CALL()
+|  |sum
+|  |,
+|   |1
+|   |2
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
+#test func def and call
+txt='
+func sum(a,b){
+  print a+b;
+  return a+b;
+}
+c=sum(1,2);
+print c;
+'
+read -r -d '' target <<-EOF
+##FUNC NAME & ARG
+| |FUNC CALL()
+|  |sum
+|  |,
+|   |a
+|   |b
+# #FUNC BODY
+#  #BLOCK STMT
+#   #PRINT STMT
+|    |+
+|     |a
+|     |b
+#   #RETURN STMT
+|    |+
+|     |a
+|     |b
+##EXPR STMT
+| |=
+|  |c
+|  |FUNC CALL()
+|   |sum
+|   |,
+|    |1
+|    |2
+##PRINT STMT
+| |c
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output: "$("$prefix"/ditto --stmt-parser "$txt")"
+  diff <(echo "$("$prefix"/ditto --stmt-parser "$txt")") <(echo "$target")
+  ((FAIL += 1))
+fi
+
 echo -e PASS:"$GREEN$PASS$RESET" FAIL:"$RED$FAIL$RESET"

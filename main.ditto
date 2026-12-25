@@ -1,1 +1,15 @@
-return ;
+func fib(n) {
+a=0;
+b=1;
+i=0;
+while i<=n-2 {
+  tmp = a;
+  a = b;
+  b = b+tmp;
+  i++;
+}
+  print b;
+  return b;
+  }
+
+print fib(20);
