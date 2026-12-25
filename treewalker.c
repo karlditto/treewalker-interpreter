@@ -104,6 +104,7 @@ int String_cmp(String a, String b) {
 // tokenizer
 typedef struct Token Token;
 typedef enum {
+  TOKEN_NIL,
   TOKEN_INT,
   TOKEN_STR,
   TOKEN_FLOAT,
@@ -126,6 +127,8 @@ typedef enum {
   TOKEN_WHILE,
   TOKEN_BREAK,
   TOKEN_CONTINUE,
+  // NOTE: break and continue not implemented
+
   TOKEN_CNT,
 } Token_Type;
 struct Token {
@@ -278,8 +281,27 @@ Token *tokenize(char *str, Memory *mem) {
     // match operator
     if (isoperator(*current)) {
       current++; // skip one character
-      if (*current == '=') {
-        current++;
+      if (current != NULL && isoperator(*current)) {
+        if (strncmp(str, "++", 2) == 0) {
+          current++;
+        } else if (strncmp(str, "--", 2) == 0) {
+          current++;
+        } else if (strncmp(str, "==", 2) == 0) {
+
+          current++;
+        } else if (strncmp(str, "!=", 2) == 0) {
+
+          current++;
+        } else if (strncmp(str, "!=", 2) == 0) {
+
+          current++;
+        } else if (strncmp(str, "<=", 2) == 0) {
+
+          current++;
+        } else if (strncmp(str, ">=", 2) == 0) {
+
+          current++;
+        }
       }
       tok->str = (String){.cstr = str, .len = (unsigned long)(current - str)};
       // printf("%.*s\n", current - str, str);
@@ -390,6 +412,10 @@ typedef enum {
   // logical operator
   NODE_AND,
   NODE_OR,
+
+  // self inc/dec
+  NODE_INCREMENT,
+  NODE_DECREMENT,
   NODE_CNT,
 } Node_Type;
 struct Node {
@@ -458,6 +484,10 @@ Node *Node_token(Token *token, Memory *mem) {
       node->ndtyp = NODE_AND;
     if (String_equal(token->str, (String){.cstr = "or", .len = 2}))
       node->ndtyp = NODE_OR;
+    if (String_equal(token->str, (String){.cstr = "++", .len = 2}))
+      node->ndtyp = NODE_INCREMENT;
+    if (String_equal(token->str, (String){.cstr = "--", .len = 2}))
+      node->ndtyp = NODE_DECREMENT;
     break;
   case TOKEN_PAREN:
     if (strncmp(token->str.cstr, "(", token->str.len) == 0)
@@ -536,6 +566,12 @@ const char *Node_tocstr(Node *node) {
   case NODE_OR:
     return "NODE_OR";
     break;
+  case NODE_INCREMENT:
+    return "NODE_INCREMENT";
+    break;
+  case NODE_DECREMENT:
+    return "NODE_DECREMENT";
+    break;
 
   case NODE_RPAREN:
   case NODE_LPAREN:
@@ -611,7 +647,7 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
   Node *lhs = Node_token(*tokroot, mem);
   if (lhs->ndtyp == NODE_INT || lhs->ndtyp == NODE_FLOAT ||
       lhs->ndtyp == NODE_STR || lhs->ndtyp == NODE_IDENTIFIER) {
-    // consume its token if its a value
+    // consume its token if it's a value
     *tokroot = (*tokroot)->next;
   } else if (lhs->ndtyp == NODE_LPAREN) {
     // consume ( token
@@ -632,12 +668,17 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
     }
     *tokroot = (*tokroot)->next; // consume ) token
   } else if (lhs->ndtyp == NODE_ADD || lhs->ndtyp == NODE_SUB ||
-             lhs->ndtyp == NODE_NOT) {
+             lhs->ndtyp == NODE_NOT || lhs->ndtyp == NODE_INCREMENT ||
+             lhs->ndtyp == NODE_DECREMENT) {
     // get an operator when there should be a value, it might be unary operator
     *tokroot = (*tokroot)->next; // consume prefix token
                                  // special case if nested prefix
     Node *tmp = lhs;
     // consume all prefix
+    if (*tokroot == NULL) {
+      printf("[PARSING ERROR]: expr expected after operator, get NULL\n");
+      return NULL;
+    }
     while (strncmp((*tokroot)->str.cstr, "+", (*tokroot)->str.len) == 0 ||
            strncmp((*tokroot)->str.cstr, "-", (*tokroot)->str.len) == 0 ||
            strncmp((*tokroot)->str.cstr, "!", (*tokroot)->str.len) == 0) {
@@ -689,6 +730,13 @@ Node *pratt_parsing(Token **tokroot, Memory *mem, int min_bp) {
     if (String_cmp(operator->token->str, (String){.cstr = "{", .len = 1}) ==
         0) {
       break;
+    }
+    if (operator->ndtyp == NODE_INCREMENT ||
+        operator->ndtyp == NODE_DECREMENT) {
+      operator->lhs = lhs;
+      lhs = operator;
+      *tokroot = (*tokroot)->next;
+      continue;
     }
     if (operator->token->toktyp == TOKEN_OPERATOR) {
     } else {
@@ -888,7 +936,9 @@ Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
     if (root->lhs == NULL) {
       Node *val_node = Node_eval(root->rhs, mem, var_stack);
       if (val_node->ndtyp == NODE_NIL) {
-        node->ndtyp = NODE_NIL;
+        int64_t ival = !val_node->token->ival;
+        node->token->ival = ival;
+        node->token->fval = (double)ival;
         return node;
       }
       if (val_node == NULL) {
@@ -1254,6 +1304,80 @@ Node *Node_eval(Node *root, Memory *mem, hm_stack *var_stack) {
   case NODE_COMMA: {
     return Node_eval(root->lhs, mem, var_stack),
            Node_eval(root->rhs, mem, var_stack);
+  } break;
+  case NODE_INCREMENT: {
+    if (root->lhs != NULL && root->rhs != NULL) {
+      return node;
+    } else if (root->lhs != NULL) {
+      Node *val = Node_eval(root->lhs, mem, var_stack);
+      if (root->lhs->ndtyp == NODE_NIL) {
+        return node;
+      }
+      if (root->lhs->ndtyp != NODE_IDENTIFIER) {
+        val->token->ival++;
+        val->token->fval++;
+        return val;
+      } else if (val->ndtyp != NODE_NIL) {
+        node->ndtyp = val->ndtyp;
+        node->token->ival = val->token->ival++;
+        node->token->fval = val->token->fval++;
+        node->token->toktyp = val->token->toktyp;
+        Hashmap_append(hm_stack_first(*var_stack), root->lhs->token->str, *val);
+        return node;
+      }
+    } else if (root->rhs != NULL) {
+      Node *val = Node_eval(root->rhs, mem, var_stack);
+      if (root->rhs->ndtyp == NODE_NIL) {
+        return node;
+      }
+      if (root->rhs->ndtyp != NODE_IDENTIFIER) {
+        val->token->ival++;
+        val->token->fval++;
+        return val;
+      } else if (val->ndtyp != NODE_NIL) {
+        val->token->ival++;
+        val->token->fval++;
+        Hashmap_append(hm_stack_first(*var_stack), root->rhs->token->str, *val);
+        return val;
+      }
+    }
+  } break;
+  case NODE_DECREMENT: {
+    if (root->lhs != NULL && root->rhs != NULL) {
+      return node;
+    } else if (root->lhs != NULL) {
+      Node *val = Node_eval(root->lhs, mem, var_stack);
+      if (root->lhs->ndtyp == NODE_NIL) {
+        return node;
+      }
+      if (root->lhs->ndtyp != NODE_IDENTIFIER) {
+        val->token->ival--;
+        val->token->fval--;
+        return val;
+      } else if (val->ndtyp != NODE_NIL) {
+        node->ndtyp = val->ndtyp;
+        node->token->ival = val->token->ival--;
+        node->token->fval = val->token->fval--;
+        node->token->toktyp = val->token->toktyp;
+        Hashmap_append(hm_stack_first(*var_stack), root->lhs->token->str, *val);
+        return node;
+      }
+    } else if (root->rhs != NULL) {
+      Node *val = Node_eval(root->rhs, mem, var_stack);
+      if (root->rhs->ndtyp == NODE_NIL) {
+        return node;
+      }
+      if (root->rhs->ndtyp != NODE_IDENTIFIER) {
+        val->token->ival--;
+        val->token->fval--;
+        return val;
+      } else if (val->ndtyp != NODE_NIL) {
+        val->token->ival--;
+        val->token->fval--;
+        Hashmap_append(hm_stack_first(*var_stack), root->rhs->token->str, *val);
+        return val;
+      }
+    }
   } break;
 
     //
@@ -1782,13 +1906,12 @@ int main(int argc, char **argv) {
     Stmts stmts = Stmt_parse(&tmp, &mem);
     // Stmt_print_program(stmts);
     Stmt_interpret_program(stmts, &mem, &var_stack);
-    // printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
-    //        mem.workarea->used * 100 / (REIGON_INIT_SIZE));
-    // printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
-    //        mem.bytes->used * 100 / (REIGON_INIT_SIZE));
-    // printf("throwaway region usage: %zu (bytes) %zu%%\n",
-    // mem.throwaway->used,
-    //        mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
+    printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
+           mem.workarea->used * 100 / (REIGON_INIT_SIZE));
+    printf("bytes region usage: %zu (bytes) %zu%%\n", mem.bytes->used,
+           mem.bytes->used * 100 / (REIGON_INIT_SIZE));
+    printf("throwaway region usage: %zu (bytes) %zu%%\n", mem.throwaway->used,
+           mem.throwaway->used * 100 / (REIGON_INIT_SIZE));
     region_free(mem.bytes);
     region_free(mem.workarea);
     region_free(mem.throwaway);
@@ -1826,6 +1949,7 @@ int main(int argc, char **argv) {
     region_free(mem.workarea);
     region_init(mem.workarea, REIGON_INIT_SIZE);
     region_free(mem.throwaway);
+    region_init(mem.throwaway, REIGON_INIT_SIZE);
   }
   printf("workarea region usage: %zu (bytes) %zu%%\n", mem.workarea->used,
          mem.workarea->used * 100 / (REIGON_INIT_SIZE));

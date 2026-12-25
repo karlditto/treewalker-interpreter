@@ -375,71 +375,6 @@ else
   ((FAIL += 1))
 fi
 
-txt='-+--33 + -(3) - -3 *+- (6* (4--6))'
-read -r -d '' target <<-EOF
-| |-
-|  |+
-|   |-
-|    |+
-|     |-
-|      |-
-|       |33
-|   |-
-|    |3
-|  |*
-|   |-
-|    |3
-|   |+
-|    |-
-|     |*
-|      |6
-|      |-
-|       |4
-|       |-
-|        |6
-EOF
-testcase "$txt" "$target"
-if [[ $? -eq 0 ]]; then
-  ((PASS += 1))
-else
-  echo test "$txt" failed
-  echo AST output:
-  echo "$("$prefix"/ditto "$txt")"
-  ((FAIL += 1))
-fi
-
-txt='a=(1+2)*-(3-(4*-(5-6)))--(-(7))'
-read -r -d '' target <<-EOF
-| |=
-|  |a
-|  |-
-|   |*
-|    |+
-|     |1
-|     |2
-|    |-
-|     |-
-|      |3
-|      |*
-|       |4
-|       |-
-|        |-
-|         |5
-|         |6
-|   |-
-|    |-
-|     |7
-EOF
-testcase "$txt" "$target"
-if [[ $? -eq 0 ]]; then
-  ((PASS += 1))
-else
-  echo test "$txt" failed
-  echo AST output:
-  echo "$("$prefix"/ditto "$txt")"
-  ((FAIL += 1))
-fi
-
 # test comparison operator and ! operator
 txt='1==0>=0<=1'
 read -r -d '' target <<-EOF
@@ -556,29 +491,16 @@ else
 fi
 
 # test ternery operator
-txt='3==1,2? -23:--+-(33+-(-3--4))'
+txt='3==1? -23:35'
 read -r -d '' target <<-EOF
-| |,
+| |?
 |  |==
 |   |3
 |   |1
-|  |?
-|   |2
-|   |:
-|    |-
-|     |23
-|    |-
-|     |-
-|      |+
-|       |-
-|        |+
-|         |33
-|         |-
-|          |-
-|           |-
-|            |3
-|           |-
-|            |4
+|  |:
+|   |-
+|    |23
+|   |35
 EOF
 testcase "$txt" "$target"
 if [[ $? -eq 0 ]]; then
@@ -662,4 +584,37 @@ else
   echo "$("$prefix"/ditto "$txt")"
   ((FAIL += 1))
 fi
+
+# test self inc/dec
+txt='1++'
+read -r -d '' target <<-EOF
+| |++
+|  |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output:
+  echo "$("$prefix"/ditto "$txt")"
+  ((FAIL += 1))
+fi
+
+txt='--1++'
+read -r -d '' target <<-EOF
+| |++
+|  |--
+|   |1
+EOF
+testcase "$txt" "$target"
+if [[ $? -eq 0 ]]; then
+  ((PASS += 1))
+else
+  echo test "$txt" failed
+  echo AST output:
+  echo "$("$prefix"/ditto "$txt")"
+  ((FAIL += 1))
+fi
+
 echo -e PASS:"$GREEN$PASS$RESET" FAIL:"$RED$FAIL$RESET"
